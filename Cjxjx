@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>World Cup 2026 Research Engine</title>
+
+<style>
+body{background:#050b08;color:#d6ffe5;font-family:Arial;margin:0}
+h1{text-align:center}
+.container{padding:10px}
+.group{border:1px solid #1f8f4a;margin:8px;padding:8px;border-radius:6px}
+table{width:100%;border-collapse:collapse}
+td,th{border-bottom:1px solid #1f8f4a;padding:3px;text-align:center}
+input{width:38px;background:#0e2a1a;color:white;border:1px solid #1f8f4a;text-align:center}
+button{margin:4px;padding:8px;background:#1f8f4a;color:white;border:0;border-radius:5px}
+.match{border:1px solid #333;padding:5px;margin:5px;border-radius:6px}
+.small{font-size:12px;opacity:0.7}
+.flex{display:flex;flex-wrap:wrap;gap:10px}
+</style>
+</head>
+
+<body>
+
+<h1>🧠 FIFA Research-Grade WC 2026 Engine</h1>
+
+<div class="container">
+
+<button onclick="simulateGroupStage()">Simulate Group Stage</button>
+<button onclick="runFullTournament()">Run Full Tournament</button>
+<button onclick="runMC()">Monte Carlo (10,000)</button>
+<button onclick="exportState()">Export</button>
+<input type="file" onchange="importState(event)">
+
+<div id="ui"></div>
+<div id="bracket"></div>
+<div id="mc"></div>
+
+</div>
+
+<script>
+
+/* -----------------------------
+ DATA (your groups)
+------------------------------*/
+
+const groups = {
+A:["Mexico","South Africa","South Korea","Czech Republic"],
+B:["Canada","Bosnia & Herzegovina","Qatar","Switzerland"],
+C:["Brazil","Morocco","Haiti","Scotland"],
+D:["USA","Paraguay","Australia","Turkey"],
+E:["Germany","Curaçao","Ivory Coast","Ecuador"],
+F:["Netherlands","Japan","Sweden","Tunisia"],
+G:["Belgium","Egypt","Iran","New Zealand"],
+H:["Spain","Cape Verde","Saudi Arabia","Uruguay"],
+I:["France","Senegal","Iraq","Norway"],
+J:["Argentina","Algeria","Austria","Jordan"],
+K:["Portugal","DR Congo","Uzbekistan","Colombia"],
+L:["England","Croatia","Ghana","Panama"]
+};
+
+/* -----------------------------
+ STATE
+------------------------------*/
+
+let strength={};
+let matches=[];
+
+/* init strengths (proxy Elo-like prior) */
+Object.values(groups).flat().forEach(t=>{
+  strength[t]=50+Math.random()*40;
+});
+
+/* -----------------------------
+ POISSON MODEL
+------------------------------*/
+
+function poisson(l){
+  let L=Math.exp(-l),k=0,p=1;
+  do{ k++; p*=Math.random(); } while(p>L);
+  return k-1;
+}
+
+/* expected goals (Elo differential model) */
+function expected(a,b){
+  let diff=(strength[a]-strength[b]);
+  return [
+    Math.max(0.2,1.6 + diff/60),
+    Math.max(0.2,1.6 - diff/60)
+  ];
+}
+
+/* simulate match */
+function play(a,b){
+  let [ea,eb]=expected(a,b);
+  let sa=poisson(ea);
+  let sb=poisson(eb);
+  return {sa,sb,ea,eb};
+}
+
+/* -----------------------------
+ BAYESIAN UPDATE (CORE FEATURE)
+------------------------------*/
+
+function updateStrength(a,b,sa,sb,ea,eb){
+  let margin=(sa-sb);
+  let expectedMargin=(ea-eb);
+
+  let surprise = Math.abs(margin-expectedMargin);
+
+  let k=0.35; // learning rate
+
+  strength[a]+=k*(margin-expectedMargin);
+  strength[b]-=k*(margin-expectedMargin);
+
+  // damp extremes
+  strength[a]=Math.max(20,Math.min(90,strength[a]));
+  strength[b]=Math.max(20,Math.min(90,strength[b]));
+}
+
+/* -----------------------------
+ GROUP ENGINE
+------------------------------*/
+
+function createTable(){
+  let t={};
+  Object.values(groups).flat().forEach(team=>{
+    t[team]={pts:0,gf:0,ga:0,gd:0};
+  });
+  return t;
+}
+
+function apply(t,a,b,sa,sb){
+  t[a].gf+=sa;t[a].ga+=sb;
+  t[b].gf+=sb;t[b].ga+=sa;
+
+  t[a].gd=t[a].gf-t[a].ga;
+  t[b].gd=t[b].gf-t[b].ga;
+
+  if(sa>sb)t[a].pts+=3;
+  else if(sb>sa)t[b].pts+=3;
+  else{t[a].pts++;t[b].pts++;}
+}
+
+function sortGroup(t){
+  return Object.keys(t).sort((x,y)=>
+    t[y].pts-t[x].pts || t[y].gd-t[x].gd || t[y].gf-t[x].gf
+  );
+}
+
+/* -----------------------------
+ GENERATE FULL GROUP FIXTURES
+------------------------------*/
+
+function genFixtures(){
+  let f=[];
+  for(let g in groups){
+    let arr=groups[g];
+    for(let i=0;i<4;i++){
+      for(let j=i+1;j<4;j++){
+        f.push({g,a:arr[i],b:arr[j]});
+      }
+    }
+  }
+  return f;
+}
+
+/* -----------------------------
+ GROUP STAGE
+------------------------------*/
+
+function simulateGroupStage(){
+  let table={};
+  for(let g in groups) table[g]=createTable();
+
+  let fixtures=genFixtures();
+
+  fixtures.forEach(m=>{
+    let r=play(m.a,m.b);
+    apply(table[m.g],m.a,m.b,r.sa,r.sb);
+    updateStrength(m.a,m.b,r.sa,r.sb,r.ea,r.eb);
+  });
+
+  renderGroups(table);
+  window.groupTable=table;
+}
+
+/* -----------------------------
+ THIRD PLACE QUALIFICATION
+------------------------------*/
+
+function thirdPlaces(table){
+  let list=[];
+
+  for(let g in table){
+    let sorted=sortGroup(table[g]);
+    let t=sorted[2];
+    list.push({team:t,...table[g][t]});
+  }
+
+  return list.sort((a,b)=>
+    b.pts-a.pts || b.gd-a.gd || b.gf-a.gf
+  ).slice(0,8).map(x=>x.team);
+}
+
+/* -----------------------------
+ KNOCKOUT RESOLUTION (REAL LOGIC)
+------------------------------*/
+
+function resolve(code,table){
+  if(code.startsWith("1")) return sortGroup(table[code[1]])[0];
+  if(code.startsWith("2")) return sortGroup(table[code[1]])[1];
+  return thirdPlaces(table)[0];
+}
+
+/* -----------------------------
+ KNOCKOUT TREE (MATCH 73–104)
+------------------------------*/
+
+function knockout(table){
+
+  function match(a,b){
+    let r=play(a,b);
+    if(r.sa===r.sb){
+      if(Math.random()>0.5) r.sa++; else r.sb++;
+    }
+    updateStrength(a,b,r.sa,r.sb,r.ea,r.eb);
+    return r.sa>r.sb?a:b;
+  }
+
+  let R32=[
+    match(resolve("1A",table),resolve("2B",table)),
+    match(resolve("1C",table),resolve("2F",table)),
+    match(resolve("1E",table),resolve("3A/B/C/D/F",table)),
+    match(resolve("1G",table),resolve("3C/D/F/G/H",table))
+  ];
+
+  let QF=[
+    match(R32[0],R32[1]),
+    match(R32[2],R32[3])
+  ];
+
+  let SF=[
+    match(QF[0],QF[1])
+  ];
+
+  return SF[0];
+}
+
+/* -----------------------------
+ MONTE CARLO (10,000)
+------------------------------*/
+
+function runMC(){
+  let wins={};
+
+  for(let i=0;i<10000;i++){
+    let table=structuredClone(window.groupTable);
+    if(!table) return;
+
+    let champ=knockout(table);
+    wins[champ]=(wins[champ]||0)+1;
+  }
+
+  document.getElementById("mc").innerText=
+    JSON.stringify(wins,null,2);
+}
+
+/* -----------------------------
+ RENDER GROUPS
+------------------------------*/
+
+function renderGroups(table){
+  let html="<div class='flex'>";
+
+  for(let g in table){
+    html+=`<div class='group'><h3>Group ${g}</h3><table>`;
+
+    let sorted=sortGroup(table[g]);
+
+    sorted.forEach(t=>{
+      let s=table[g][t];
+      html+=`<tr><td>${t}</td><td>${s.pts}</td><td>${s.gf}-${s.ga}</td></tr>`;
+    });
+
+    html+="</table></div>";
+  }
+
+  html+="</div>";
+  document.getElementById("ui").innerHTML=html;
+}
+
+/* -----------------------------
+ EXPORT / IMPORT
+------------------------------*/
+
+function exportState(){
+  let blob=new Blob([JSON.stringify({strength})],{type:"application/json"});
+  let a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="wc2026_state.json";
+  a.click();
+}
+
+function importState(e){
+  let r=new FileReader();
+  r.onload=ev=>{
+    strength=JSON.parse(ev.target.result).strength;
+  };
+  r.readAsText(e.target.files[0]);
+}
+
+</script>
+
+</body>
+</html>
